@@ -8,7 +8,7 @@ On startup the board listens for the remote and prints each button press. Use th
 t=<milliseconds since boot> 0x<code>
 ```
 
-Sketch version: 0.1.0.
+Sketch version: 0.1.1. Startup and the status API both print this same number, which is the version stored in the sketch on GitHub.
 
 ## Hardware
 
@@ -47,10 +47,18 @@ Open `Emhette.ino` in the Arduino IDE, select the WeMos D1 Mini board, and uploa
 ```text
 192.168.1.40
 Radio detected 0x14
-Ready - running version(0.1.0)
+Ready - running version(0.1.1)
 ```
 
 If the CC1101 is missing, the board prints `Radio not detected` and stops. If Wi-Fi does not connect within 20 seconds, it prints `WiFi not connected` and stops. The board also answers to `emhette.local`.
+
+## Over-the-air updates
+
+Once an OTA build is running, later sketches can be uploaded from the Arduino IDE without USB. The network port is `emhette.local`. The upload password is `API_TOKEN` from `secrets.h`, the same token the API uses.
+
+In the Tools menu, choose a 4 MB flash size that includes an OTA slot. The first upload of this build still goes over USB. After the board reboots, the IDE lists `emhette.local` and the next upload can go over the air.
+
+A normal boot still prints the address, `Radio detected`, and `Ready - running version(0.1.1)`. During an upload the serial monitor prints `OTA start`, the percent complete, and `OTA end`. Hood commands are skipped while the upload is in progress. If the upload fails, the radio returns to receive and the API keeps working. If startup halts after Wi-Fi is connected, OTA still answers, so a new sketch can replace it.
 
 ## API
 
@@ -96,7 +104,7 @@ If the radio does not enter transmit mode, the command returns HTTP 500 and `"er
 Status returns the sketch version, the radio chip version, and whether the radio is ready. Wi-Fi is not part of this report, because the call can only arrive when the board is already on the network.
 
 ```json
-{"ok":true,"version":"0.1.0","radio":"0x14","status":"ready"}
+{"ok":true,"version":"0.1.1","radio":"0x14","status":"ready"}
 ```
 
 If the chip stops answering, `status` is `radio not detected`. If it has left receive, `status` is `radio not receiving`. In both cases `ok` is `false`.

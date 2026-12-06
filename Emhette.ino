@@ -32,6 +32,18 @@
     POST /api/fan/decrease
     GET or POST /api/status
 
+  Over-the-air updates use the Arduino IDE network port emhette.local.
+  The upload password is the same API_TOKEN from secrets.h. The board must
+  be set to a 4 MB flash size that includes an OTA slot. The first upload
+  of an OTA build is over USB. After that, later uploads can go over the air.
+
+  A normal boot still prints the IP address, "Radio detected", and
+  "Ready - running version(...)". During an upload the serial monitor
+  prints "OTA start", the percent complete, and "OTA end". Hood commands
+  are skipped while the upload is in progress. If the upload fails, the
+  radio returns to receive. If startup halts after Wi-Fi is connected,
+  OTA still answers, so a later upload can replace that sketch.
+
   Board:  LOLIN(WEMOS) D1 R2 & mini (ESP8266)
   Library: RadioLib 7.5.0
   Serial:  115200
@@ -56,13 +68,14 @@
 
 #include "secrets.h"
 #include <Arduino.h>
+#include <ArduinoOTA.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266WiFi.h>
 #include <ESP8266mDNS.h>
 #include <RadioLib.h>
 #include <include/WiFiState.h>
 
-static const char sketchVersion[] = "0.1.0";
+static const char sketchVersion[] = "0.1.1";
 
 static const uint8_t PIN_CSN = 15; // D8
 static const uint8_t PIN_GDO0 = 5; // D1
@@ -105,6 +118,11 @@ static volatile bool edgeOverflow = false;
 static uint32_t localUs[kMaxEdges];
 static uint8_t localLevel[kMaxEdges];
 
+static bool otaStarted = false;
+static bool apiStarted = false;
+static bool radioListening = false;
+static bool otaBusy = false;
+
 static bool pressOpen = false;
 static uint32_t pressStartMs = 0;
 static float pressPeakRssi = -200.0f;
@@ -124,12 +142,24 @@ void IRAM_ATTR onGdo0() {
   edgeCount = index + 1;
 }
 
+static void serviceNetwork() {
+  if (!otaStarted) {
+    return;
+  }
+  ArduinoOTA.handle();
+  MDNS.update();
+  if (apiStarted) {
+    server.handleClient();
+  }
+}
+
 static void halt(const __FlashStringHelper *what, int16_t code) {
   Serial.print(what);
   Serial.print(F(" failed, code "));
   Serial.println(code);
   while (true) {
-    delay(1000);
+    serviceNetwork();
+    delay(1);
   }
 }
 
@@ -413,6 +443,10 @@ static void restoreReceive() {
 // frames so its interrupts do not stretch the carrier steps, then woken again
 // before this returns.
 static bool transmit(uint32_t code) {
+  if (otaBusy) {
+    Serial.println(F("tx skipped"));
+    return false;
+  }
   code &= (1ul << kFrameBits) - 1;
 
   Serial.print(F("tx start 0x"));
@@ -641,7 +675,8 @@ static void connectWifi() {
     if ((uint32_t)(millis() - start) > 20000) {
       Serial.println(F("WiFi not connected"));
       while (true) {
-        delay(1000);
+        serviceNetwork();
+        delay(1);
       }
     }
     delay(250);
@@ -659,7 +694,8 @@ static void startRadio() {
   if (!detected) {
     Serial.println(F("Radio not detected"));
     while (true) {
-      delay(1000);
+      serviceNetwork();
+      delay(1);
     }
   }
 
@@ -679,6 +715,7 @@ static void startRadio() {
 
   pinMode(PIN_GDO0, INPUT);
   attachInterrupt(digitalPinToInterrupt(PIN_GDO0), onGdo0, CHANGE);
+  radioListening = true;
 }
 
 static void startApi() {
@@ -687,7 +724,67 @@ static void startApi() {
   server.on("/api/fan/increase", HTTP_POST, handleIncreaseFanSpeed);
   server.on("/api/fan/decrease", HTTP_POST, handleDecreaseFanSpeed);
   server.begin();
-  MDNS.begin("emhette");
+  apiStarted = true;
+}
+
+static void pauseRadioForOta() {
+  if (!radioListening) {
+    return;
+  }
+  detachInterrupt(digitalPinToInterrupt(PIN_GDO0));
+  radio.SPIsendCommand(RADIOLIB_CC1101_CMD_IDLE);
+}
+
+static void printOtaError(ota_error_t error) {
+  if (error == OTA_AUTH_ERROR) {
+    Serial.println(F("OTA auth failed"));
+  } else if (error == OTA_BEGIN_ERROR) {
+    Serial.println(F("OTA begin failed"));
+  } else if (error == OTA_CONNECT_ERROR) {
+    Serial.println(F("OTA connect failed"));
+  } else if (error == OTA_RECEIVE_ERROR) {
+    Serial.println(F("OTA receive failed"));
+  } else if (error == OTA_END_ERROR) {
+    Serial.println(F("OTA end failed"));
+  } else {
+    Serial.println(F("OTA error"));
+  }
+}
+
+// Advertise emhette.local for both the API and Arduino IDE uploads.
+// ArduinoOTA.begin() starts mDNS, so startApi does not call MDNS.begin again.
+// The upload password is API_TOKEN from secrets.h.
+static void startOta() {
+  ArduinoOTA.setHostname("emhette");
+  ArduinoOTA.setPassword(API_TOKEN);
+  ArduinoOTA.onStart([]() {
+    otaBusy = true;
+    Serial.println(F("OTA start"));
+    pauseRadioForOta();
+  });
+  ArduinoOTA.onEnd([]() { Serial.println(F("OTA end")); });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    static unsigned int lastPercent = 101;
+    if (total == 0) {
+      return;
+    }
+    unsigned int percent = progress * 100 / total;
+    if (percent == lastPercent) {
+      return;
+    }
+    lastPercent = percent;
+    Serial.print(F("OTA "));
+    Serial.println(percent);
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    printOtaError(error);
+    otaBusy = false;
+    if (radioListening) {
+      restoreReceive();
+    }
+  });
+  ArduinoOTA.begin();
+  otaStarted = true;
 }
 
 void setup() {
@@ -695,6 +792,7 @@ void setup() {
   delay(300);
 
   connectWifi();
+  startOta();
   startRadio();
   startApi();
   Serial.print(F("Ready - running version("));
@@ -703,6 +801,7 @@ void setup() {
 }
 
 void loop() {
+  ArduinoOTA.handle();
   server.handleClient();
   MDNS.update();
   receive();

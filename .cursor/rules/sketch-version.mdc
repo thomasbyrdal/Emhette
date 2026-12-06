@@ -1,0 +1,16 @@
+---
+description: Bump the Emhette sketch version when pushing code to GitHub
+alwaysApply: true
+---
+
+# Sketch version
+
+`sketchVersion` in `Emhette.ino` is the release number. Startup prints it, and the status API returns it. The number in git must be the number the board reports.
+
+When the user asks to push a new version of the code to GitHub:
+
+1. Bump the patch number before committing. `0.1.1` becomes `0.1.2`. Use a different number only when the user names one.
+2. Update that same number everywhere it is shown: `sketchVersion`, the startup example in `README.md`, and the status JSON example in `README.md`.
+3. Include the bump in the commit that gets pushed.
+
+Leave the version unchanged when the push contains no code change.

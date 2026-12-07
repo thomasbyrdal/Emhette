@@ -108,3 +108,12 @@ Status returns the sketch version, the radio chip version, and whether the radio
 ```
 
 If the chip stops answering, `status` is `radio not detected`. If it has left receive, `status` is `radio not receiving`. In both cases `ok` is `false`.
+
+For scripts and Home Assistant, prefer the board IP printed at startup, or map `emhette.local` in `/etc/hosts` or your router's DNS. Curl to `emhette.local` often spends about 5–6 seconds in mDNS namelookup; the same `/api/status` call by IP is usually under a second. To keep the hostname in the URL without mDNS, pass curl `--resolve`:
+
+```bash
+curl --resolve emhette.local:80:192.168.1.40 http://emhette.local/api/status \
+  -H "Authorization: Bearer a-long-random-string"
+```
+
+Command POSTs (`/api/light/toggle`, `/api/fan/increase`, `/api/fan/decrease`) also pause Wi-Fi with `WiFi.shutdown()` while the 433 MHz radio transmits, so those can take several seconds even when you use the IP. That delay is separate from mDNS.
